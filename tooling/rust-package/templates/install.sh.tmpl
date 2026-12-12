@@ -89,16 +89,8 @@ restoration_stage_safe() {
   fi
   "$ROOT/usr/bin/cmp" -s "$WORK/restoration-prefix" "$stage"
 }
-restore_file() {
-  local source=$1 stage=$2 destination=$3 directory=$4 mode=$5 stage_identity directory_identity
-  restoration_stage_safe "$source" "$stage" "$mode" || path_refused
-  if [ -e "$destination" ]; then
-    if [ -e "$stage" ]; then
-      "$ROOT/usr/bin/rm" -f -- "$stage" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
-      "$ROOT/usr/bin/sync" "$directory" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
-    fi
-    return
-  fi
+prepare_stage() {
+  local source=$1 stage=$2 directory=$3 mode=$4 stage_identity directory_identity
   if [ ! -e "$stage" ]; then
     (set -o noclobber; : >"$stage") 2>/dev/null || path_refused
   fi
@@ -111,6 +103,18 @@ restore_file() {
   "$ROOT/usr/bin/sync" "$stage" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
   stage_identity=$("$ROOT/usr/bin/stat" -c '%d:%i' "$stage") && directory_identity=$("$ROOT/usr/bin/stat" -c '%d:%i' "$directory") || path_refused
   [ "${stage_identity%%:*}" = "${directory_identity%%:*}" ] || path_refused
+}
+restore_file() {
+  local source=$1 stage=$2 destination=$3 directory=$4 mode=$5
+  restoration_stage_safe "$source" "$stage" "$mode" || path_refused
+  if [ -e "$destination" ]; then
+    if [ -e "$stage" ]; then
+      "$ROOT/usr/bin/rm" -f -- "$stage" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
+      "$ROOT/usr/bin/sync" "$directory" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
+    fi
+    return
+  fi
+  prepare_stage "$source" "$stage" "$directory" "$mode"
   # Both paths share a filesystem, so mv publishes with rename rather than
   # copying partial bytes into the final executable or Installed Record.
   "$ROOT/usr/bin/mv" -n "$stage" "$destination" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
@@ -847,25 +851,54 @@ if [ "$RESTORING_REMOVAL" -eq 1 ]; then
 fi
 
 # A clean installation never reclaims an existing product or protected state.
-[ ! -e "$active" ] && [ ! -L "$active" ] && [ ! -e "$installed_directory" ] && [ ! -L "$installed_directory" ] || path_refused
+[ ! -e "$active" ] && [ ! -L "$active" ] && [ ! -L "$installed_directory" ] || path_refused
+for parent in "$ROOT/var" "$ROOT/var/lib" "$ROOT/usr" "$ROOT/usr/local" "$ROOT/usr/local/bin"; do
+  [ ! -L "$parent" ] || path_refused
+  case "$("$ROOT/usr/bin/stat" -c '%u:%a:%F' "$parent")" in '0:755:directory'|'0:700:directory') ;; *) path_refused ;; esac
+done
 for resource in /etc/sing-box /var/lib/sing-box /usr/bin/sing-box /etc/apt/sources.list.d/sagernet.sources /etc/apt/keyrings/sagernet.asc /etc/systemd/system/sbxr-mutation-lock.service /etc/systemd/system/sbxr-mutation-lock.service.sbxr-next /etc/systemd/system/multi-user.target.wants/sbxr-mutation-lock.service /etc/systemd/system/sbxr-tunnel.service /etc/systemd/system/sbxr-tunnel.service.sbxr-next /etc/systemd/system/multi-user.target.wants/sbxr-tunnel.service /etc/systemd/system/sbxr-subscription.service /etc/systemd/system/sbxr-subscription-firewall.service /etc/systemd/system/sing-box.service.d/sbxr-client-identity.conf /etc/letsencrypt/live/sbxr-subscription /etc/letsencrypt/archive/sbxr-subscription /etc/letsencrypt/renewal/sbxr-subscription.conf /etc/letsencrypt/renewal-hooks/deploy/sbxr-subscription /etc/letsencrypt/renewal-hooks/post/sbxr-subscription /etc/systemd/system/snap.certbot.renew.service.d/50-sbxr-recorder.conf; do
   [ ! -e "$ROOT$resource" ] && [ ! -L "$ROOT$resource" ] || path_refused
 done
-RECLAIMING=1
-"$ROOT/usr/bin/mkdir" "$ROOT/var/lib/sbxr" || reclamation_failed
-"$ROOT/usr/bin/chmod" 0700 "$ROOT/var/lib/sbxr" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
-"$ROOT/usr/bin/mv" -n "$candidate" "$ROOT/usr/local/bin/sbxr" || reclamation_failed
-[ ! -e "$candidate" ] || reclamation_failed
-"$ROOT/usr/bin/chmod" 0600 "$ROOT/usr/local/bin/sbxr" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
-"$ROOT/usr/bin/sync" "$ROOT/usr/local/bin/sbxr" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
 record="$WORK/installed.json"
 printf '{"schema":1,"repository":"%s","tag":"%s","commit":"%s","release_index_sha256":"%s","sequence":%s,"architecture":"%s","executable_sha256":"%s"}\n' "$REPOSITORY" "$TAG" "$COMMIT" "$index_sha" "$SEQUENCE" "$ARCH" "$executable_sha" >"$record" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
-"$ROOT/usr/bin/chmod" 0600 "$record" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
-"$ROOT/usr/bin/sync" "$record" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
-"$ROOT/usr/bin/mv" -n "$record" "$ROOT/var/lib/sbxr/installed.json" || reclamation_failed
-[ ! -e "$record" ] || reclamation_failed
-"$ROOT/usr/bin/sync" "$ROOT/var/lib/sbxr" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
-"$ROOT/usr/bin/chmod" 0755 "$ROOT/usr/local/bin/sbxr" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
+# Prepare both sides on their destination filesystems. The final directory
+# appears with its exact record, never empty. Only the matching staged binary
+# authorizes finishing a record-only installation.
+directory_stage="$installed_directory.install-$index_sha"
+executable_stage="$active.install-$index_sha"
+# A different release may have been interrupted before publishing its record.
+unexpected=$("$ROOT/usr/bin/find" "$ROOT/var/lib" "$ROOT/usr/local/bin" -mindepth 1 -maxdepth 1 -name 'sbxr.install-*' ! -name "sbxr.install-$index_sha" -print -quit) || path_refused
+[ -z "$unexpected" ] && [ ! -L "$directory_stage" ] || path_refused
+restoration_stage_safe "$candidate" "$executable_stage" 0755 || path_refused
+if [ -e "$installed_directory" ] || [ -e "$directory_stage" ]; then
+  [ "$("$ROOT/usr/bin/stat" -c '%u:%a:%h:%F' "$executable_stage" 2>/dev/null)" = '0:755:1:regular file' ] || path_refused
+fi
+if [ -e "$installed_directory" ]; then
+  [ ! -e "$directory_stage" ] && [ "$("$ROOT/usr/bin/stat" -c '%u:%a:%F' "$installed_directory")" = '0:700:directory' ] || path_refused
+  [ "$("$ROOT/usr/bin/stat" -c '%u:%a:%h:%F' "$installed_record")" = '0:600:1:regular file' ] && "$ROOT/usr/bin/cmp" -s "$record" "$installed_record" || path_refused
+  unexpected=$("$ROOT/usr/bin/find" "$installed_directory" -mindepth 1 -maxdepth 1 ! -name installed.json -print -quit) || path_refused
+  [ -z "$unexpected" ] || path_refused
+  RECLAIMING=1
+else
+  if [ -e "$directory_stage" ]; then
+    [ "$("$ROOT/usr/bin/stat" -c '%u:%a:%F' "$directory_stage")" = '0:700:directory' ] || path_refused
+    unexpected=$("$ROOT/usr/bin/find" "$directory_stage" -mindepth 1 -maxdepth 1 ! -name installed.json -print -quit) || path_refused
+    [ -z "$unexpected" ] && restoration_stage_safe "$record" "$directory_stage/installed.json" 0600 || path_refused
+  fi
+  RECLAIMING=1
+  prepare_stage "$candidate" "$executable_stage" "$ROOT/usr/local/bin" 0755
+  "$ROOT/usr/bin/sync" "$ROOT/usr/local/bin" || reclamation_failed
+  if [ ! -e "$directory_stage" ]; then
+    "$ROOT/usr/bin/mkdir" "$directory_stage" || reclamation_failed
+  fi
+  prepare_stage "$record" "$directory_stage/installed.json" "$directory_stage" 0600
+  "$ROOT/usr/bin/sync" "$directory_stage" || reclamation_failed
+  "$ROOT/usr/bin/mv" -n "$directory_stage" "$installed_directory" || reclamation_failed
+  [ ! -e "$directory_stage" ] || reclamation_failed
+fi
+"$ROOT/usr/bin/sync" "$installed_directory" "$ROOT/var/lib" || reclamation_failed
+"$ROOT/usr/bin/mv" -n "$executable_stage" "$active" || reclamation_failed
+[ ! -e "$executable_stage" ] || reclamation_failed
 verify_executable_identity "$ROOT/usr/local/bin/sbxr" "$WORK/final-identity.json" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
 verify_elf_architecture "$ROOT/usr/local/bin/sbxr" || finish 'SOFTWARE-LIFECYCLE-INSTALL-FAILED'
 final_record_pattern='^\{"schema":1,"repository":"{{.Repository}}","tag":"{{.Tag}}","commit":"{{.Commit}}","release_index_sha256":"'"$index_sha"'","sequence":{{.Sequence}},"architecture":"'"$ARCH"'","executable_sha256":"'"$executable_sha"'"\}$'

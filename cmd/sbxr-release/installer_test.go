@@ -127,6 +127,127 @@ func TestGeneratedInstallerInstallsQualifiedReleaseWithoutATerminal(t *testing.T
 	assertInstalledFixture(t, fixture.root, fixture.executable)
 }
 
+func renderRustInstaller(t *testing.T, fixture installerFixture, origin string) []byte {
+	t.Helper()
+	body, err := os.ReadFile("../../tooling/rust-package/templates/install.sh.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.ReplaceAll(string(body), "https://127.0.0.1:9443/", origin+"/")
+	var rendered bytes.Buffer
+	err = template.Must(template.New("installer").Parse(script)).Execute(&rendered, map[string]string{
+		"Root": fixture.root, "Repository": softwarelifecycle.Repository, "Tag": "v2.0.0", "Version": "2.0.0",
+		"Commit": strings.Repeat("a", 40), "Sequence": "17", "AMD64ExecutableSHA256": fmt.Sprintf("%x", sha256.Sum256(fixture.executable)),
+		"ARM64ExecutableSHA256": strings.Repeat("a", 64), "TunnelUnitSHA256": hostadapter.TunnelUnitSHA256(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rendered.Bytes()
+}
+
+func TestRustInstallerFreshRecovery(t *testing.T) {
+	fixture := newInstallerFixture(t)
+	root := fixture.root
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(fixture.script, renderRustInstaller(t, fixture, "https://127.0.0.1:9443"))
+	buildInstallerSupportIndex(t, fixture, softwarelifecycle.SubscriptionCleanInstallOnly, 0)
+	run := func(want string, fail bool) {
+		t.Helper()
+		out, err := exec.Command("bash", fixture.script).CombinedOutput()
+		if (err != nil) != fail || !strings.Contains(string(out), want) {
+			t.Fatalf("want %s, got %v %s", want, err, out)
+		}
+	}
+	dir := filepath.Join(root, "var/lib/sbxr")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run("INSTALL-PATH-REFUSED", true)
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	otherStage := dir + ".install-" + strings.Repeat("0", 64)
+	if err := os.Mkdir(otherStage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run("INSTALL-PATH-REFUSED", true)
+	if err := os.Remove(otherStage); err != nil {
+		t.Fatal(err)
+	}
+	// Leave a real short write in the record stage before either final path exists.
+	dd := filepath.Join(root, "usr/bin/dd")
+	realDD, err := os.Readlink(dd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dd); err != nil {
+		t.Fatal(err)
+	}
+	write(dd, []byte(fmt.Sprintf(`#!/bin/bash
+case "$2" in of=*/installed.json) %q "$@" bs=1 count=16; exit 1 ;; esac
+exec %q "$@"
+`, realDD, realDD)))
+	run("INSTALL-FAILED", true)
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatal("published an incomplete record")
+	}
+	stages, err := filepath.Glob(dir + ".install-*/installed.json")
+	if err != nil || len(stages) != 1 {
+		t.Fatalf("record stages: %v %v", stages, err)
+	}
+	prefix, err := os.ReadFile(stages[0])
+	if err != nil || len(prefix) != 16 {
+		t.Fatalf("short write: %q %v", prefix, err)
+	}
+	write(dd, []byte(fmt.Sprintf("#!/bin/bash\nexec %q \"$@\"\n", realDD)))
+	write(stages[0], []byte("unrelated"))
+	run("INSTALL-PATH-REFUSED", true)
+	if got, err := os.ReadFile(stages[0]); err != nil || string(got) != "unrelated" {
+		t.Fatal("foreign record overwritten")
+	}
+	write(stages[0], prefix)
+	// Interrupt publication at the real rename boundary, leaving prior writes intact.
+	mv := filepath.Join(root, "usr/bin/mv")
+	if err := os.Remove(mv); err != nil {
+		t.Fatal(err)
+	}
+	write(mv, []byte(`#!/bin/bash
+case "$3" in */usr/local/bin/sbxr) echo stopped-before-publication >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+`))
+	run("stopped-before-publication", true)
+	write(mv, []byte("#!/bin/bash\nexec /bin/mv \"$@\"\n"))
+	binaries, err := filepath.Glob(filepath.Join(root, "usr/local/bin/sbxr.install-*"))
+	if err != nil || len(binaries) != 1 {
+		t.Fatalf("executable stages: %v %v", binaries, err)
+	}
+	if err := os.Rename(binaries[0], binaries[0]+".away"); err != nil {
+		t.Fatal(err)
+	}
+	run("INSTALL-PATH-REFUSED", true)
+	if err := os.Rename(binaries[0]+".away", binaries[0]); err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(dir, "unrelated")
+	write(extra, []byte("leave alone"))
+	run("INSTALL-PATH-REFUSED", true)
+	if got, err := os.ReadFile(extra); err != nil || string(got) != "leave alone" {
+		t.Fatal("unrelated state changed")
+	}
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	run("INSTALL-INSTALLED", false)
+	assertInstalledFixture(t, root, fixture.executable)
+	run("INSTALL-ALREADY-CURRENT", false)
+}
+
 // Exercise the shipped Rust installer template with real curl and TLS. Only
 // the filesystem root and loopback port are substituted for the test.
 func TestRustInstallerDownloadsFromPrivateGateway(t *testing.T) {
@@ -149,20 +270,7 @@ func TestRustInstallerDownloadsFromPrivateGateway(t *testing.T) {
 	if err := os.Symlink(curl, curlPath); err != nil {
 		t.Fatal(err)
 	}
-	body, err := os.ReadFile("../../tooling/rust-package/templates/install.sh.tmpl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := strings.ReplaceAll(string(body), "https://127.0.0.1:9443/", origin+"/")
-	var rendered bytes.Buffer
-	err = template.Must(template.New("installer").Parse(script)).Execute(&rendered, map[string]string{
-		"Root": fixture.root, "Repository": softwarelifecycle.Repository, "Tag": "v2.0.0", "Version": "2.0.0",
-		"Commit": strings.Repeat("a", 40), "Sequence": "17", "AMD64ExecutableSHA256": fmt.Sprintf("%x", sha256.Sum256(fixture.executable)),
-		"ARM64ExecutableSHA256": strings.Repeat("a", 64), "TunnelUnitSHA256": hostadapter.TunnelUnitSHA256(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	rendered := renderRustInstaller(t, fixture, origin)
 	write := func(path string, data []byte) {
 		t.Helper()
 		if err := os.WriteFile(path, data, 0600); err != nil {
@@ -177,7 +285,7 @@ func TestRustInstallerDownloadsFromPrivateGateway(t *testing.T) {
 	var assets []decisionAsset
 	var indexHash string
 	for _, name := range gatewayAssetNames {
-		data := rendered.Bytes()
+		data := rendered
 		if name != "install.sh" {
 			data, err = os.ReadFile(filepath.Join(fixture.root, "fixtures", name))
 			if err != nil {
