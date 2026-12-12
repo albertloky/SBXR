@@ -489,6 +489,17 @@ func approvedCandidateReservations() []candidateReservation {
 			{ID: 796181494, Name: "sbxr-linux-amd64.tar.gz", Size: 6259762, Digest: "c3b74d83d45da5103896b367e500b53a47dc0690977c12a964bd27aa422396f2"},
 			{ID: 796181492, Name: "sbxr-linux-arm64.tar.gz", Size: 5333742, Digest: "5961e58ba25feceb70432bf5a0b8ad4ba60fd105f987a97cf06510b8305faad7"},
 		},
+	}, {
+		Tag: "v3.1.172", Sequence: 246, ReleaseID: 460145687,
+		Commit: "75fba735d07059ee115ccc22b64eb99779a3377e", RunID: "45931403145", SigningState: "signed-unqualified",
+		ReleaseIndexSHA256:          "866da6ab7fbf2240764dd2ae116e724ce9eee00a8a496636da110ebc8de636b9",
+		QualificationManifestSHA256: "631941efc11f47b30720e043c5f474f999d879351468655b02cf8d14e01a6ae3",
+		Assets: []observedAsset{
+			{ID: 798866724, Name: "install.sh", Size: 77206, Digest: "8c0ba0cc41c7352eb1a41aff51d9a49529dc94f62c309e8b2b347e4328cd6ecb"},
+			{ID: 798866726, Name: "release-index.json", Size: 609, Digest: "866da6ab7fbf2240764dd2ae116e724ce9eee00a8a496636da110ebc8de636b9"},
+			{ID: 798866722, Name: "sbxr-linux-amd64.tar.gz", Size: 6259761, Digest: "c3d6882ec5d979d0fca1210073678671940d5341601a2b6f594e840e86bf3fab"},
+			{ID: 798866723, Name: "sbxr-linux-arm64.tar.gz", Size: 5333970, Digest: "fb2da9c88fea135a9e03b18eecd9c89bcc8018ca38e518f3eb710c57b3889472"},
+		},
 	}}
 }
 
@@ -557,8 +568,8 @@ type reservationObservations struct {
 
 func checkCandidateReservations(observed reservationObservations, allowed []string) bool {
 	policy := approvedCandidateReservations()
-	// The Owner-approved exception is exactly these forty-three retained identities.
-	if len(policy) != 43 || observed.Releases == nil || len(observed.Refs) != len(policy) {
+	// The Owner-approved exception is exactly these forty-four retained identities.
+	if len(policy) != 44 || observed.Releases == nil || len(observed.Refs) != len(policy) {
 		return false
 	}
 	for i, r := range policy {

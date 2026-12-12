@@ -19,7 +19,7 @@ func TestRetiredBuild245IsPinnedAndCannotBeReused(t *testing.T) {
 		},
 	}
 	policy := approvedCandidateReservations()
-	if len(policy) != 43 || !reflect.DeepEqual(policy[42], expected) {
+	if len(policy) != 44 || !reflect.DeepEqual(policy[42], expected) {
 		t.Fatal("exact build 245 reservation is missing")
 	}
 	if documentSHA256(mustJSON(policy[:42])) != "d99d842a029bf4be975a5ebeeb050a5347c9da4d4c0eace783817d879b890a52" {
@@ -37,10 +37,10 @@ func TestRetiredBuild245IsPinnedAndCannotBeReused(t *testing.T) {
 	}
 	facts := candidateFacts("v3")
 	facts.Candidate.ATag, facts.Candidate.ASequence = "", 0
-	facts.Candidate.BTag, facts.Candidate.BSequence = "v3.1.172", 246
+	facts.Candidate.BTag, facts.Candidate.BSequence = "v3.1.173", 247
 	facts.ReservedIdentities = policy
 	if _, err := evaluateCandidatePreflight(facts, mustJSON(facts)); err != nil {
-		t.Fatalf("fresh build 246 refused: %v", err)
+		t.Fatalf("fresh build 247 refused: %v", err)
 	}
 	for _, signingState := range []string{"unsigned", "unknown"} {
 		facts.ReservedIdentities = approvedCandidateReservations()
