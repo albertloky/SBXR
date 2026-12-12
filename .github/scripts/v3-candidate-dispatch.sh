@@ -2,8 +2,8 @@
 # Validate the complete preparation snapshot before submitting one V3 workflow.
 # dispatch requires SECURITY_CUTOFF_UNIX from the approved operating window.
 set -euo pipefail
-if test "$#" -ne 4 || { test "$1" != check && test "$1" != dispatch; }; then
-  printf '%s\n' 'usage: v3-candidate-dispatch.sh check|dispatch TOOL PREFLIGHT_FACTS DECLARATION' >&2
+if test "$#" -ne 4 || { test "$1" != check && test "$1" != dispatch && test "$1" != dispatch-draft; }; then
+  printf '%s\n' 'usage: v3-candidate-dispatch.sh check|dispatch|dispatch-draft TOOL PREFLIGHT_FACTS DECLARATION' >&2
   exit 2
 fi
 mode=$1 tool=$2
@@ -27,6 +27,7 @@ bash "$(dirname "$0")/validate-security-cutoff.sh" "${SECURITY_CUTOFF_UNIX:-}"
 # Refuse a source change since the collected preflight snapshot.
 current=$(gh api repos/albertloky/SBXR/git/ref/heads/main --jq .object.sha)
 jq -e --arg current "$current" '.commit == $current and .remote_main == $current and .candidate.mode == "v3"' "$work/preflight.json" >/dev/null
-jq -cn --slurpfile preflight "$work/preflight.json" --rawfile attempt "$work/attempt.json" --arg cutoff "$SECURITY_CUTOFF_UNIX" \
-  '{security_cutoff_unix:$cutoff,b_tag:$preflight[0].candidate.b_tag,b_sequence:($preflight[0].candidate.b_sequence|tostring),v3_attempt:$attempt}' > "$work/inputs.json"
+jq -cn --slurpfile preflight "$work/preflight.json" --rawfile attempt "$work/attempt.json" --arg mode "$mode" --arg cutoff "$SECURITY_CUTOFF_UNIX" \
+  '{security_cutoff_unix:$cutoff,b_tag:$preflight[0].candidate.b_tag,b_sequence:($preflight[0].candidate.b_sequence|tostring),v3_attempt:$attempt}
+   + (if $mode == "dispatch-draft" then {draft_only:"true"} else {} end)' > "$work/inputs.json"
 gh workflow run candidate.yml --repo albertloky/SBXR --ref main --json < "$work/inputs.json"

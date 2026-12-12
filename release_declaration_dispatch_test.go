@@ -16,7 +16,7 @@ func TestDeclarationDispatchStopsBeforeGitHubOnRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"check", "dispatch"} {
+	for _, mode := range []string{"check", "dispatch", "dispatch-draft"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			files := map[string]string{
@@ -54,7 +54,7 @@ func TestDeclarationDispatchUsesValidatedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"check", "dispatch", "changed-main"} {
+	for _, scenario := range []string{"check", "dispatch", "dispatch-draft", "changed-main", "draft-changed-main"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			files := map[string]string{
@@ -69,20 +69,23 @@ func TestDeclarationDispatchUsesValidatedSnapshot(t *testing.T) {
 				}
 			}
 			mode, current := "dispatch", "source"
-			if scenario == "check" {
-				mode = "check"
+			if scenario == "check" || scenario == "dispatch-draft" {
+				mode = scenario
 			}
-			if scenario == "changed-main" {
+			if scenario == "draft-changed-main" {
+				mode = "dispatch-draft"
+			}
+			if strings.HasSuffix(scenario, "changed-main") {
 				current = "other"
 			}
 			cmd := exec.Command("bash", script, mode, filepath.Join(dir, "tool"), filepath.Join(dir, "facts"), filepath.Join(dir, "attempt"))
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CAPTURE="+filepath.Join(dir, "capture"), "DISPATCHED="+filepath.Join(dir, "dispatched"), "CURRENT="+current, "SECURITY_CUTOFF_UNIX="+strconv.FormatInt(time.Now().Unix()+3600, 10))
 			out, err := cmd.CombinedOutput()
-			if (err != nil) != (scenario == "changed-main") {
+			if (err != nil) != (current == "other") {
 				t.Fatalf("unexpected result: %v %s", err, out)
 			}
 			data, err := os.ReadFile(filepath.Join(dir, "dispatched"))
-			if scenario != "dispatch" {
+			if scenario != "dispatch" && scenario != "dispatch-draft" {
 				if !os.IsNotExist(err) {
 					t.Fatalf("unexpected dispatch: %v %s", err, data)
 				}
@@ -90,6 +93,14 @@ func TestDeclarationDispatchUsesValidatedSnapshot(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			var inputs map[string]string
+			if err := json.Unmarshal(data, &inputs); err != nil {
+				t.Fatal(err)
+			}
+			draft, present := inputs["draft_only"]
+			if present != (mode == "dispatch-draft") || (present && draft != "true") {
+				t.Fatalf("unexpected draft selection: %v %s", err, data)
 			}
 			if !strings.Contains(string(data), `"b_tag":"v3.1.51"`) || !strings.Contains(string(data), `"b_sequence":"132"`) || !strings.Contains(string(data), `"v3_attempt":"{\"evidence_policy\":\"mvp-live-v1\",\"schema\":\"declaration\"}"`) {
 				t.Fatalf("dispatch inputs changed: %s", data)

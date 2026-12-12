@@ -3,6 +3,11 @@ name: Construct qualified drafts
 on:
   workflow_dispatch:
     inputs:
+      draft_only:
+        description: Build and sign an unpublished draft only (no VPS, qualification or cleanup)
+        type: boolean
+        required: false
+        default: false
       inventory_only:
         description: Read only the fixed retained q210 draft; skip all candidate and VPS actions
         type: boolean
@@ -333,7 +338,7 @@ jobs:
           retention-days: 1
 
   drafts:
-    if: ${{ !cancelled() && !inputs.inventory_only && github.ref == 'refs/heads/main' && ((!inputs.fresh_window && needs.preflight.result == 'success' && needs.build.result == 'success') || (inputs.fresh_window && needs.preflight.result == 'skipped' && needs.build.result == 'skipped')) }}
+    if: ${{ !cancelled() && !inputs.inventory_only && github.ref == 'refs/heads/main' && ((!inputs.fresh_window && needs.preflight.result == 'success' && needs.build.result == 'success') || (!inputs.draft_only && inputs.fresh_window && needs.preflight.result == 'skipped' && needs.build.result == 'skipped')) }}
     needs: [preflight, build]
     runs-on: ubuntu-24.04
     permissions:
@@ -434,7 +439,7 @@ jobs:
           prior_decision_sha256="$(sha256sum candidate-preflight-decision.json | cut -d' ' -f1)"
           jq -e --arg facts_sha256 "$facts_sha256" --arg prior_decision_sha256 "$prior_decision_sha256" '
             .schema == "sbxr-release-qualification-decision-v1" and .stage == "candidate-draft-construction" and .outcome == "actions-required" and .facts_sha256 == $facts_sha256 and .prior_decision_sha256 == $prior_decision_sha256 and
-            all(.actions[]; .type == "construct-draft" and .facts_sha256 == $facts_sha256 and .prior_decision_sha256 == $prior_decision_sha256 and (keys | sort) == ["assets","body","commit","draft","facts_sha256","immutable","name","prerelease","prior_decision_sha256","release_identity","sequence","tag","type"])' candidate-draft-construction-decision.json >/dev/null
+            all(.actions[]; .type == "construct-draft" and .draft == true and .prerelease == false and .facts_sha256 == $facts_sha256 and .prior_decision_sha256 == $prior_decision_sha256 and (keys | sort) == ["assets","body","commit","draft","facts_sha256","immutable","name","prerelease","prior_decision_sha256","release_identity","sequence","tag","type"])' candidate-draft-construction-decision.json >/dev/null
 
           printf '[]' > draft-observations.json
           while read -r action; do
@@ -544,10 +549,6 @@ jobs:
       attestations: write
       contents: read
       id-token: write
-    env:
-      ACCEPTANCE_VPS_HOST: ${{ secrets.ACCEPTANCE_VPS_HOST }}
-      ACCEPTANCE_VPS_HOST_KEY: ${{ secrets.ACCEPTANCE_VPS_HOST_KEY }}
-      ACCEPTANCE_VPS_SSH_PRIVATE_KEY: ${{ secrets.ACCEPTANCE_VPS_SSH_PRIVATE_KEY }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         id: sign-checkout
@@ -578,8 +579,11 @@ jobs:
           jq -e --slurpfile reserved expected-reservations.json '.reserved_identities == $reserved[0]' candidate-preflight-facts.json >/dev/null
       - name: Verify Acceptance VPS readiness before signing
         id: sign-readiness
-        if: ${{ !inputs.fresh_window && (!fromJSON(inputs.v3_attempt || '{}').live89_correction_review) }}
+        if: ${{ !inputs.draft_only && !inputs.fresh_window && (!fromJSON(inputs.v3_attempt || '{}').live89_correction_review) }}
         env:
+          ACCEPTANCE_VPS_HOST: ${{ secrets.ACCEPTANCE_VPS_HOST }}
+          ACCEPTANCE_VPS_HOST_KEY: ${{ secrets.ACCEPTANCE_VPS_HOST_KEY }}
+          ACCEPTANCE_VPS_SSH_PRIVATE_KEY: ${{ secrets.ACCEPTANCE_VPS_SSH_PRIVATE_KEY }}
           V3_ATTEMPT: ${{ inputs.v3_attempt }}
         run: |
           set -euo pipefail
@@ -731,7 +735,7 @@ jobs:
           retention-days: 1
 
   acceptance-vps:
-    if: ${{ !cancelled() && !inputs.inventory_only && needs.sign.result == 'success' && ((!inputs.fresh_window && needs.preflight.result == 'success' && !fromJSON(inputs.v3_attempt || '{}').owner_exception && !fromJSON(inputs.v3_attempt || '{}').live89_correction_review) || (inputs.fresh_window && needs.preflight.result == 'skipped')) }}
+    if: ${{ !inputs.draft_only && !cancelled() && !inputs.inventory_only && needs.sign.result == 'success' && ((!inputs.fresh_window && needs.preflight.result == 'success' && !fromJSON(inputs.v3_attempt || '{}').owner_exception && !fromJSON(inputs.v3_attempt || '{}').live89_correction_review) || (inputs.fresh_window && needs.preflight.result == 'skipped')) }}
     needs: [preflight, sign]
     runs-on: ubuntu-24.04
     environment: acceptance-vps
@@ -1013,7 +1017,7 @@ jobs:
           retention-days: 90
 
   owner-exception:
-    if: ${{ !inputs.inventory_only && (fromJSON(inputs.v3_attempt || '{}').owner_exception) }}
+    if: ${{ !inputs.draft_only && !inputs.inventory_only && (fromJSON(inputs.v3_attempt || '{}').owner_exception) }}
     needs: [preflight, sign]
     runs-on: ubuntu-24.04
     environment: acceptance-vps
@@ -1070,7 +1074,7 @@ jobs:
           retention-days: 90
 
   live89-correction:
-    if: ${{ !inputs.inventory_only && (fromJSON(inputs.v3_attempt || '{}').live89_correction_review) }}
+    if: ${{ !inputs.draft_only && !inputs.inventory_only && (fromJSON(inputs.v3_attempt || '{}').live89_correction_review) }}
     needs: [preflight, sign]
     runs-on: ubuntu-24.04
     environment: acceptance-vps
@@ -1129,7 +1133,7 @@ jobs:
           retention-days: 90
 
   cleanup-unqualified:
-    if: always() && !fromJSON(inputs.v3_attempt || '{}').diagnostic && github.ref == 'refs/heads/main' && (inputs.inventory_only || (needs.drafts.result != 'skipped' && needs.acceptance-vps.result != 'success' && needs.owner-exception.result != 'success' && needs.live89-correction.result != 'success')) && !inputs.fresh_window
+    if: always() && !fromJSON(inputs.v3_attempt || '{}').diagnostic && github.ref == 'refs/heads/main' && (inputs.inventory_only || (needs.drafts.result != 'skipped' && needs.acceptance-vps.result != 'success' && needs.owner-exception.result != 'success' && needs.live89-correction.result != 'success')) && !inputs.fresh_window && !inputs.draft_only
     needs: [preflight, drafts, sign, acceptance-vps, owner-exception, live89-correction]
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.inventory_only && 10 || 360 }}
