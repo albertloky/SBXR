@@ -805,6 +805,9 @@ jobs:
             mkdir -m 0700 "assets/$tag"
             gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > release.json
             jq -e --argjson expected "$release" --argjson state "$expected_state" '.id == $expected.release_id and .tag_name == $expected.tag and .target_commitish == $expected.commit and .draft == $state.draft and .prerelease == $state.prerelease and (.immutable // false) == $state.immutable and (.assets | length) == 4' release.json >/dev/null
+            if test -f ../fresh-window-decision.json; then
+              jq -e --slurpfile boundary qualification-boundary-facts.json -f "$GITHUB_WORKSPACE/.github/scripts/fresh-asset-ids.jq" release.json >/dev/null
+            fi
             while read -r asset; do
               name="$(jq -r .name <<<"$asset")"
               proof="$(jq -c --arg name "$name" '.assets[] | select(.name == $name)' <<<"$release")"

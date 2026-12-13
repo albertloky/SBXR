@@ -244,6 +244,10 @@ def assemble(options):
         admitted = timestamp(fresh["admitted_at"], "fresh admission")
         request_started = timestamp(request.get("not_before"), "collector start")
         deadline = window["finish_unix"] - 60 if request.get("scenario_id") == "mvp-removal" else window["test_until_unix"]
+        if attempt.get("karing_response_limit_seconds") == 3600 and (
+                request.get("phase_cutoff_unix") != deadline or
+                timestamp(attempt["attended_finish_by"], "signed finish").timestamp() != window["finish_unix"]):
+            refuse("attended window timing differs")
         if (request_started < admitted or int(admitted.timestamp()) < window["start_unix"] or
                 type(request.get("deadline_unix")) is not int or request["deadline_unix"] > deadline):
             refuse("request is outside the new approved clock")

@@ -35,6 +35,10 @@ func TestHTTPRecurringAttendedRecorderAndAssemblerProduceEightAcceptedPrefixes(t
 	testMVPAssemblerWithHandoff(t, true, true, true)
 }
 
+func TestFreshAttendedRecorderAndAssembler(t *testing.T) {
+	testMVPAssemblerWithHandoff(t, false, true, true)
+}
+
 func testMVPAssembler(t *testing.T, recurring, httpSubscription bool) {
 	testMVPAssemblerWithHandoff(t, recurring, httpSubscription, false)
 }
@@ -43,7 +47,54 @@ func testMVPAssemblerWithHandoff(t *testing.T, recurring, httpSubscription, hand
 	binary := buildReleaseTestBinary(t)
 	var boundary string
 	var manifest []byte
-	if recurring {
+	var freshPath, windowDigest string
+	var testUntil, finish int64
+	if handoff && !recurring {
+		facts, _ := freshWindowFixture(t, binary)
+		b := jsonObject(t, facts["qualification_boundary_facts"].(json.RawMessage))
+		attempt := b["v3_attempt"].(map[string]any)
+		now := time.Now().UTC().Truncate(time.Second)
+		attempt["started_at"] = now.Add(-5 * time.Minute).Format(time.RFC3339)
+		attempt["karing_latest_checked_at"] = attempt["started_at"]
+		attempt["karing_response_limit_seconds"] = 3600
+		attempt["attended_finish_by"] = now.Add(3 * time.Hour).Format(time.RFC3339)
+		boundary = qualificationDocument(t, b)
+		var err error
+		manifest, err = runQualificationCommand(binary, boundary)
+		if err != nil {
+			t.Fatalf("attended boundary: %v %s", err, manifest)
+		}
+		facts["signed_manifest"] = json.RawMessage(manifest)
+		facts["qualification_boundary_facts"] = json.RawMessage(boundary)
+		facts["observed_at"] = now.Format(time.RFC3339)
+		w := facts["window"].(map[string]any)
+		testUntil, finish = now.Unix()+9000, now.Unix()+10800
+		w["start_unix"], w["test_until_unix"], w["finish_unix"] = now.Unix()-120, testUntil, finish
+		w["manifest_sha256"], w["karing_checked_at"] = sha256String(string(manifest)), facts["observed_at"]
+		decision, err := runQualificationCommand(binary, qualificationDocument(t, facts))
+		if err != nil {
+			t.Fatalf("attended window: %v %s", err, decision)
+		}
+		for _, end := range []int64{finish - 1, finish + 1} {
+			w["finish_unix"] = end
+			assertQualificationRefused(t, binary, qualificationDocument(t, facts), "replacement finish")
+		}
+		w["finish_unix"] = finish
+		facts["observed_at"] = now.Add(2*time.Hour + time.Second).Format(time.RFC3339)
+		w["test_until_unix"] = finish - 1560
+		assertQualificationRefused(t, binary, qualificationDocument(t, facts), "less than one hour remains")
+		facts["observed_at"], w["test_until_unix"] = now.Format(time.RFC3339), testUntil
+		windowDigest = sha256String(string(decision))
+		fresh := map[string]any{
+			"admitted_at": facts["observed_at"], "attested": true, "live_job": "acceptance-vps", "live_approved": true,
+			"run_attempt": 1, "signer_workflow": "albertloky/SBXR/.github/workflows/candidate.yml",
+			"window_facts": facts, "window_decision": json.RawMessage(decision), "workflow": facts["workflow"],
+		}
+		freshPath = filepath.Join(t.TempDir(), "fresh.json")
+		if err := os.WriteFile(freshPath, []byte(qualificationDocument(t, fresh)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	} else if recurring {
 		boundary, manifest, _ = mvpRecurringQualificationFixtureWithHandoff(t, binary, httpSubscription, handoff)
 	} else if len(proxyProfile) > 0 {
 		boundary, manifest, _ = mvpQualificationFixtureForSupport(t, binary, false, true, true, proxyProfile...)
@@ -85,7 +136,33 @@ func testMVPAssemblerWithHandoff(t *testing.T, recurring, httpSubscription, hand
 			"qualification_manifest_sha256": sha256String(string(manifest)),
 			"required_checks":               expectedChecks, "scenario_id": id, "scenario_limit_seconds": limit,
 		}
-		if handoff {
+		if freshPath != "" {
+			// Use the collector's actual request enrichment before recording.
+			cutoff := testUntil
+			if id == "mvp-removal" {
+				cutoff = finish - 60
+			}
+			raw, err := os.ReadFile("../../.github/scripts/v3-recurring-evidence.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, body, found := strings.Cut(string(raw), " > \"$directory/request.json\"\n")
+			block, _, end := strings.Cut(body, "  \"${remote[@]}\"")
+			if !found || !end {
+				t.Fatal("collector request block missing")
+			}
+			write("request.json", []byte(qualificationDocument(t, request)))
+			cmd := exec.Command("bash", "-c", "set -euo pipefail\numask 077\n"+block)
+			cmd.Env = append(os.Environ(), "directory="+directory, "manifest="+manifestPath, "fresh_attempt=992800", "prior_digest="+windowDigest, fmt.Sprintf("phase_cutoff=%d", cutoff))
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("collector request: %v %s", err, out)
+			}
+			enriched, err := os.ReadFile(filepath.Join(directory, "request.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request = jsonObject(t, enriched)
+		} else if handoff {
 			request["karing_response_limit_seconds"] = 3600
 			request["attended_finish_by"] = manifestValue["v3_attempt"].(map[string]any)["attended_finish_by"]
 		}
@@ -140,7 +217,7 @@ func testMVPAssemblerWithHandoff(t *testing.T, recurring, httpSubscription, hand
 			t.Fatal(err)
 		}
 		observationPath := filepath.Join(directory, fmt.Sprintf("observation-%d.json", index))
-		if recurring || len(proxyProfile) > 0 {
+		if handoff || recurring || len(proxyProfile) > 0 {
 			draft := filepath.Join(directory, fmt.Sprintf("draft-%d.json", index))
 			if handoff {
 				draft = sharedDraft
@@ -169,6 +246,9 @@ func testMVPAssemblerWithHandoff(t *testing.T, recurring, httpSubscription, hand
 		assembler := exec.Command("python3", "../../.github/scripts/v3-mvp-evidence.py",
 			"--manifest", manifestPath, "--boundary", boundaryPath, "--request", requestPath,
 			"--previous", previousPath, "--observation", observationPath, "--output", factsPath)
+		if freshPath != "" {
+			assembler.Args = append(assembler.Args, "--fresh-window", freshPath)
+		}
 		if output, err := assembler.CombinedOutput(); err != nil {
 			t.Fatalf("assemble %s: %v\n%s", id, err, output)
 		}
@@ -212,6 +292,9 @@ func testMVPAssemblerWithHandoff(t *testing.T, recurring, httpSubscription, hand
 
 	lastFacts["stage"] = "v3-packaged-live-result"
 	lastFacts["evaluation_time"] = time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+	if freshPath != "" {
+		lastFacts["fresh_window"].(map[string]any)["transport_restored_at"] = lastFacts["evaluation_time"]
+	}
 	accepted, err := runQualificationCommand(binary, qualificationDocument(t, lastFacts))
 	if err != nil || jsonObject(t, accepted)["outcome"] != "accepted" || len(jsonObject(t, accepted)["records"].([]any)) != 1 {
 		t.Fatalf("validator refused assembled final result: %v\n%s", err, accepted)

@@ -30,6 +30,20 @@ def load():
 
 
 class FreshWindowAuthority(unittest.TestCase):
+    def test_rejects_replaced_or_duplicate_asset_even_with_same_bytes(self):
+        assets = [dict(name=str(i), id=i+1) for i in range(4)]
+        original = dict(release_id=7, assets=assets)
+        with tempfile.TemporaryDirectory() as tmp:
+            boundary = pathlib.Path(tmp)/'boundary.json'
+            boundary.write_text(json.dumps(dict(draft_verification_facts=dict(observations=[original]))))
+            def verify(observed):
+                return subprocess.run(['jq', '-e', '--slurpfile', 'boundary', str(boundary), '-f',
+                                       str(pathlib.Path(__file__).with_name('fresh-asset-ids.jq'))],
+                                      input=json.dumps(dict(id=7, assets=observed)), text=True, capture_output=True)
+            self.assertEqual(verify(assets[::-1]).returncode, 0)
+            for wrong in (99, 2):
+                self.assertNotEqual(verify([dict(assets[0], id=wrong), *assets[1:]]).returncode, 0)
+
     def test_origin_requires_exact_closed_signing_result_without_live_activity(self):
         auth = load()
         self.assertEqual(auth.origin_workflow("101", RUN, [SIGN, SKIP])["run_id"], "101")
@@ -103,6 +117,14 @@ class FreshWindowAuthority(unittest.TestCase):
                        GITHUB_RUN_ID="102", GITHUB_RUN_ATTEMPT="1", GITHUB_SHA="a"*40,
                        SECURITY_CUTOFF_UNIX="1795355760")
             receipt = root / "handoff" / "fresh-window-evidence.json"
+            manifest = root / "handoff" / "qualification-manifest.json"
+            manifest.write_text('{"v3_attempt":{"karing_response_limit_seconds":3600}}')
+            late = subprocess.run(["bash", str(script), "admit"], cwd=root,
+                                  env=dict(env, NOW="1795353000", ARTIFACTS='[{"artifacts":[]}]'),
+                                  capture_output=True)
+            self.assertNotEqual(late.returncode, 0)
+            self.assertFalse(receipt.exists())
+            manifest.write_text('{"v3_attempt":{}}')
             for now, artifacts, succeeds in (
                 ("1795353000", [{"artifacts": [{"name": "fresh-qualification-use-101"}]}], False),
                 ("1795353001", [{"artifacts": []}], False),

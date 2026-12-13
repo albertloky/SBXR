@@ -50,6 +50,11 @@ def active_attempt_id(n, root, manifest, manifest_digest, request):
               type(window["run_attempt"]) is int and window["run_attempt"] == 1 and
               re.fullmatch(r"[1-9][0-9]*", run) and run != window["origin"]["run_id"],
               "Window decision differs from the signed candidate or fresh run")
+    if "karing_response_limit_seconds" in request:
+        cutoff = window["finish_unix"] - 60 if request["scenario_id"] == "mvp-removal" else window["test_until_unix"]
+        n.require(request["phase_cutoff_unix"] == cutoff and
+                  n.timestamp(request["attended_finish_by"]).timestamp() == window["finish_unix"],
+                  "Attended fresh-window timing differs")
     return f"run-{run}-attempt-1"
 
 
@@ -82,6 +87,8 @@ def bindings(n, root, inputs, phase):
         n.require(request["karing_response_limit_seconds"] == attempt["karing_response_limit_seconds"] == 3600 and
                   request["attended_finish_by"] == attempt["attended_finish_by"], "Attended timing bindings differ")
         finish_by = n.timestamp(request["attended_finish_by"]).timestamp()
+        if "qualification_window_sha256" in request:
+            finish_by = min(finish_by, request["phase_cutoff_unix"])
     else:
         finish_by = request["deadline_unix"]
     n.require(n.timestamp(request["not_before"]) <= now and now.timestamp() < finish_by,

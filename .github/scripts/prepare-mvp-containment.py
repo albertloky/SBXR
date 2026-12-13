@@ -34,8 +34,7 @@ def prepare(options):
             or attempt['run_attempt'] != 1 or attempt['required_scenarios'] != SCENARIOS
             or attempt['evidence_policy'] != 'mvp-http-live-v1'
             or any(attempt.get(k) for k in ('diagnostic', 'proxy_profile', 'owner_exception',
-                    'live89_correction_review', 'late_confirmation_review', 'attended_finish_by',
-                    'karing_response_limit_seconds'))
+                    'live89_correction_review', 'late_confirmation_review'))
             or not re.fullmatch(r'[0-9a-f]{64}', attempt['vps_identity_sha256'])
             or not re.fullmatch(r'[0-9a-f]{40}', source) or release['commit'] != source
             or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', release['tag'])
@@ -50,11 +49,17 @@ def prepare(options):
             or start <= origin_start or end - start > 21600 or end - test < 1560
             or start + 1200 > test or start + 2760 > end or not 0 < guard <= test):
         raise ValueError('planned window or dispatch guard exceeds the fresh-window bounds')
+    attended = 'attended_finish_by' in attempt or 'karing_response_limit_seconds' in attempt
+    if attended and (type(attempt.get('karing_response_limit_seconds')) is not int
+                     or attempt['karing_response_limit_seconds'] != 3600
+                     or observer['parse'](attempt['attended_finish_by']).timestamp() != end
+                     or end - origin_start > 21600 or end - max(start, guard) < 3600):
+        raise ValueError('signed attendance differs or less than one hour remains')
     host = str(ipaddress.IPv4Address(options.host))
     recorder = read(HERE / 'mvp-observe.py')
     config = dict(source=source, tag=release['tag'], sequence=release['sequence'], host=host,
                   origin_run_id=origin, manifest_sha256=options.manifest_sha256, machine_sha256=attempt['vps_identity_sha256'],
-                  approved_window_start=start, dispatch_guard_by=guard, attended_finish_by=test,
+                  approved_window_start=start, dispatch_guard_by=guard, attended_finish_by=end if attended else test,
                   security_cutoff=end, test_finish_unix=test, cleanup_finish_unix=end,
                   cleanup_clock_sha256=hashlib.sha256(recorder).hexdigest())
     # Create a new directory only. Write preparation.json last. An interrupted

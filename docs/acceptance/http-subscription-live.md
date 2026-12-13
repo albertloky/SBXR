@@ -68,7 +68,17 @@ restoration. The signing approval attests only the new window and checks the
 existing baseline and matching official Karing package. A separate,
 action-time approval is required for the exact waiting `acceptance-vps` job.
 
-The live job verifies both attestations and the four draft bytes before SSH.
+For an attended source, keep the signed `3600` response limit and set both
+`finish_unix` and `security_cutoff_unix` to the original `attended_finish_by`.
+Confirm attendance before dispatch. At least one hour must remain at admission.
+Each manual notification must still fit its full hour before the signed finish.
+The request's `phase_cutoff_unix` caps pending and completed waits at
+`test_until_unix` for activity or `finish_unix - 60` for removal. Stop earlier
+when the remaining work and restoration cannot fit. A new window cannot
+renew expired attendance.
+
+The live job verifies both attestations, the four original GitHub asset IDs
+and the draft bytes before SSH.
 Its claim artifact reserves the original source for that protected attempt
 before staging. A new run may only reuse an unclaimed source. The host uses
 the approved activity cutoff and restoration reserve. Retain the claim and

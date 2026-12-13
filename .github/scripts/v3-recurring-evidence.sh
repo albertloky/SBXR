@@ -204,7 +204,9 @@ while IFS= read -r next_scenario <&3; do
     mv "$directory/request.next" "$directory/request.json"
   fi
   if jq -e '.v3_attempt.karing_response_limit_seconds == 3600' "$manifest" >/dev/null; then
-    jq -cS --slurpfile m "$manifest" '. + {karing_response_limit_seconds:3600,attended_finish_by:$m[0].v3_attempt.attended_finish_by}' "$directory/request.json" | tr -d '\n' > "$directory/request.next"
+    jq -cS --slurpfile m "$manifest" --argjson cutoff "${phase_cutoff:-null}" '
+      . + {karing_response_limit_seconds:3600,attended_finish_by:$m[0].v3_attempt.attended_finish_by} |
+      if has("qualification_window_sha256") then .phase_cutoff_unix=$cutoff else . end' "$directory/request.json" | tr -d '\n' > "$directory/request.next"
     mv "$directory/request.next" "$directory/request.json"
   fi
   "${remote[@]}" 'set -eu; umask 077; test ! -e /root/sbxr-qualification-evidence/result.json; test ! -L /root/sbxr-qualification-evidence/result.json; test ! -L /root/sbxr-qualification-evidence/request.json; cat > /root/sbxr-qualification-evidence/request.json' < "$directory/request.json"

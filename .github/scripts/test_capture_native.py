@@ -169,7 +169,7 @@ raise SystemExit(c.main([sys.argv[2],'--inputs',str(inputs),'--phase',sys.argv[4
     def test_subprocess_capture_and_consumer_for_all_native_phases(self):
         self.exercise_native_phases()
 
-    def window_fixture(self):
+    def window_fixture(self, attended=False):
         origin = {"run_id": "101", "commit": "a" * 40, "path": ".github/workflows/candidate.yml",
                   "ref": "albertloky/SBXR/.github/workflows/candidate.yml@refs/heads/main",
                   "run_url": "https://github.com/albertloky/SBXR/actions/runs/101"}
@@ -180,8 +180,11 @@ raise SystemExit(c.main([sys.argv[2],'--inputs',str(inputs),'--phase',sys.argv[4
         attempt.pop("proxy_profile")
         attempt.update(attempt_id="run-101-attempt-1", run_attempt=1, required_scenarios=MVP.HTTP_ORDER,
                        packages={}, runner={}, vps_id="fixture", vps_identity_sha256="c" * 64)
-        manifest = self.write("qualification-manifest.json", self.manifest)
         start = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)
+        if attended:
+            attempt.update(karing_response_limit_seconds=3600,
+                           attended_finish_by=(start + dt.timedelta(seconds=4000)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        manifest = self.write("qualification-manifest.json", self.manifest)
         epoch = int(start.timestamp())
         window = {"schema": "sbxr-qualification-window-v1", "workflow": workflow, "run_attempt": 1,
                   "origin": origin, "release": self.manifest["releases"][0], "manifest_sha256": record(manifest)["sha256"],
@@ -220,6 +223,11 @@ raise SystemExit(c.main([sys.argv[2],'--inputs',str(inputs),'--phase',sys.argv[4
                 if fresh:
                     request = json.loads(request_path.read_bytes())
                     request["qualification_window_sha256"] = record(decision)["sha256"]
+                    attempt = self.manifest["v3_attempt"]
+                    if "attended_finish_by" in attempt:
+                        w = fresh["window_decision"]["window"]
+                        request.update(karing_response_limit_seconds=3600, attended_finish_by=attempt["attended_finish_by"],
+                                       phase_cutoff_unix=w["finish_unix"]-60 if phase == "m5" else w["test_until_unix"])
                     self.write(request_path, request)
                 assembled = self.assemble_phase(phase, request_path, fresh)
                 self.assertEqual(assembled, expected)
@@ -237,6 +245,9 @@ raise SystemExit(c.main([sys.argv[2],'--inputs',str(inputs),'--phase',sys.argv[4
                         receipt["authority"]["attempt_id"] = wrong
                         self.write(receipt_path, receipt)
                         self.assertNotEqual(self.run_cli("verify", phase).returncode, 0)
+
+    def test_attended_fresh_capture_agrees_with_assembler(self):
+        self.check_window_phases(self.window_fixture(attended=True), "run-202-attempt-1")
 
     def test_fresh_capture_agrees_with_assembler(self):
         self.check_window_phases(self.window_fixture(), "run-202-attempt-1")

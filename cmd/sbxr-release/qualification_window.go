@@ -114,7 +114,7 @@ func evaluateQualificationWindow(facts qualificationWindowFacts, document []byte
 	}
 	w := facts.Window
 	if !matchesQualificationWindow(w, manifest, encoded, facts.Workflow, facts.RunAttempt) ||
-		!qualificationWindowCanStart(w, observed.Unix()) || !windowKaringCheckFresh(w, observed) {
+		!qualificationWindowCanStart(w, observed.Unix(), *manifest.V3Attempt) || !windowKaringCheckFresh(w, observed) {
 		return refused()
 	}
 	return qualificationWindowDecision{
@@ -139,7 +139,7 @@ func eligibleWindowManifest(manifest qualificationManifest) bool {
 	return a.EvidencePolicy == softwarelifecycle.MVPHTTPEvidencePolicy &&
 		slices.Equal(a.RequiredScenarios, strings.Fields(softwarelifecycle.MVPHTTPScenarios)) &&
 		a.OwnerException == "" && a.Live89CorrectionReview == nil && a.LateConfirmationReview == nil &&
-		a.AttendedFinishBy == "" && a.KaringResponseLimitSeconds == 0 && a.ProxyProfile == ""
+		validKaringResponseDeclaration(*a) && a.ProxyProfile == ""
 }
 
 func matchesQualificationWindow(w qualificationWindow, manifest qualificationManifest, raw []byte, workflow qualificationWorkflow, attempt int) bool {
@@ -157,7 +157,15 @@ func windowKaringCheckFresh(window qualificationWindow, observed time.Time) bool
 	return ok && checked.Unix() >= window.StartUnix && !checked.After(observed)
 }
 
-func qualificationWindowCanStart(window qualificationWindow, now int64) bool {
+func qualificationWindowCanStart(window qualificationWindow, now int64, attempt v3QualificationAttempt) bool {
+	// Replay checks the original declaration. The live attempt starts at
+	// admission and must still fit its full hour under that same signed finish.
+	if attempt.KaringResponseLimitSeconds != 0 {
+		finish, ok := qualificationTime(attempt.AttendedFinishBy)
+		if !ok || finish.Unix() != window.FinishUnix || now > window.FinishUnix-3600 {
+			return false
+		}
+	}
 	return now >= window.StartUnix && now <= window.TestUntilUnix-windowActivityReserve &&
 		now <= window.FinishUnix-windowTransportReserve-windowRestorationReserve-windowActivityReserve
 }
@@ -218,7 +226,7 @@ func freshQualificationBinding(fresh *freshQualificationEvidence, manifest quali
 	minted, mintOK := qualificationTime(inputs.ObservedAt)
 	if err != nil || !bytes.Equal(raw, fresh.WindowDecision) || !admissionOK || !mintOK || admitted.Before(minted) ||
 		!matchesQualificationWindow(w, manifest, signedManifest, fresh.Workflow, fresh.RunAttempt) ||
-		!qualificationWindowCanStart(w, admitted.Unix()) {
+		!qualificationWindowCanStart(w, admitted.Unix(), *manifest.V3Attempt) {
 		return qualificationWindow{}, false
 	}
 	return w, true

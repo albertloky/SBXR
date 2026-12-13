@@ -73,6 +73,11 @@ def handoff_deadline(request, observation, now):
             raise Refusal("handoff timing was not declared")
         return base
     finish_by = parse(request["attended_finish_by"])
+    phase_end = finish_by
+    if "phase_cutoff_unix" in request:
+        # The signed finish binds notification admission. Even a completed
+        # response cannot lend the activity phase any restoration time.
+        phase_end = dt.datetime.fromtimestamp(request["phase_cutoff_unix"], dt.timezone.utc)
     if type(records) is not list:
         raise Refusal("handoffs differ")
     previous, seen, paused = parse(observation["started_at"]), set(), dt.timedelta()
@@ -91,7 +96,7 @@ def handoff_deadline(request, observation, now):
         if record["responded_at"] is None:
             if index != len(records)-1 or observation["completed_at"] is not None:
                 raise Refusal("pending handoff cannot be followed or sealed")
-            return response_deadline
+            return min(response_deadline, phase_end)
         responded = parse(record["responded_at"])
         if responded < notified or responded > response_deadline or responded > now:
             raise Refusal("handoff response is late or differs")
@@ -99,7 +104,7 @@ def handoff_deadline(request, observation, now):
             raise Refusal("handoff response follows completion")
         paused += responded - notified
         previous = responded
-    return min(base + paused, finish_by)
+    return min(base + paused, phase_end)
 
 
 def validate_request(request, now):
@@ -113,9 +118,15 @@ def validate_request(request, now):
     enabled = "karing_response_limit_seconds" in request
     if "qualification_window_sha256" in request:
         value = request["qualification_window_sha256"]
-        if diagnostic or enabled or type(value) is not str or not re.fullmatch(r"[a-f0-9]{64}", value):
+        if diagnostic or type(value) is not str or not re.fullmatch(r"[a-f0-9]{64}", value):
             raise Refusal("collector fresh-window binding differs")
         keys.add("qualification_window_sha256")
+        if enabled:
+            keys.add("phase_cutoff_unix")
+            cutoff = request.get("phase_cutoff_unix")
+            if (type(cutoff) is not int or type(request.get("deadline_unix")) is not int or
+                    not request["deadline_unix"] <= cutoff < parse(request.get("attended_finish_by")).timestamp()):
+                raise Refusal("attended fresh-window cutoff differs")
     if enabled:
         keys |= {"karing_response_limit_seconds", "attended_finish_by"}
     if (set(request) != keys or type(request["deadline_unix"]) is not int or

@@ -14,8 +14,9 @@ test "$GITHUB_RUN_ATTEMPT" = 1
 test "$#" -eq 1
 
 recheck_clock() {
-  jq -e --argjson now "$1" --argjson cutoff "$SECURITY_CUTOFF_UNIX" --arg run "$GITHUB_RUN_ID" '
+  jq -e --slurpfile manifest handoff/qualification-manifest.json --argjson now "$1" --argjson cutoff "$SECURITY_CUTOFF_UNIX" --arg run "$GITHUB_RUN_ID" '
     .window | .workflow.run_id == $run and .run_attempt == 1 and .finish_unix == $cutoff and
+    ($manifest[0].v3_attempt.karing_response_limit_seconds != 3600 or $now + 3600 <= .finish_unix) and
     .start_unix <= $now and $now + 1200 <= .test_until_unix and $now + 2760 <= .finish_unix
   ' fresh-window-decision.json >/dev/null
 }
@@ -46,6 +47,7 @@ case "$1" in
       python3 -B "$scripts/observe-github-resource.py" "repos/$repo/git/ref/tags/$ref" | jq -e '.state == "absent"' >/dev/null
     done
     bash "$scripts/recheck-qualified-release.sh" fresh-release.json fresh-download fresh-metadata.json
+    jq -e --slurpfile boundary fresh-source/qualification-boundary-facts.json -f "$scripts/fresh-asset-ids.jq" fresh-metadata.json >/dev/null
     jq -e '.draft == true and .immutable == false and .prerelease == false' fresh-metadata.json >/dev/null
     jq -cjS --slurpfile release fresh-release.json \
       '{draft,immutable,prerelease,release:$release[0],release_ref:"absent",burn_ref:"absent"}' \

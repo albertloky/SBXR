@@ -157,6 +157,22 @@ class ClockPreparation(unittest.TestCase):
                                                          observed['effective_deadline_unix']))
             return observed
 
+    def test_attended_source_keeps_signed_finish_and_earlier_activity_cutoff(self):
+        def stamp(value):
+            return datetime.datetime.fromtimestamp(value, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        attempt = self.manifest['v3_attempt']
+        attempt.update(started_at=stamp(self.now-300), karing_response_limit_seconds=3600,
+                       attended_finish_by=stamp(self.plan['finish_unix']))
+        self.cmd[self.cmd.index(self.pin)] = write(self.base/'manifest.json', self.manifest)
+        for key, value in [('finish_unix', self.now+5801), ('origin_run_id', '78')]:
+            write(self.base/'plan.json', dict(self.plan, **{key: value}))
+            self.assertNotEqual(subprocess.run(self.cmd, capture_output=True).returncode, 0)
+        write(self.base/'plan.json', self.plan)
+        self.prepare()
+        self.assertEqual(self.cfg['test_finish_unix'], self.plan['test_until_unix'])
+        self.assertEqual(self.cfg['security_cutoff'], self.plan['finish_unix'])
+        self.assertEqual(self.cfg['attended_finish_by'], self.plan['finish_unix'])
+
     def test_prepare_and_read_each_real_recorder_draft(self):
         self.prepare()
         for scenario in SCENARIOS:

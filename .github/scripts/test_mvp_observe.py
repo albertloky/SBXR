@@ -354,6 +354,22 @@ os.open = opening
         self.assertEqual(int(self.cleanup_call().stdout), int(now.timestamp())+3500)
         self.call("operation-deadline", ok=False)
 
+    def test_attended_fresh_window_never_lends_restoration_time(self):
+        self.value["qualification_window_sha256"] = "a"*64
+        cutoff = int(dt.datetime.now(dt.timezone.utc).timestamp()) + 1300
+        self.value["phase_cutoff_unix"] = cutoff
+        self.cleanup_history(completed=True)
+        for action in ("deadline", "operation-deadline", "cleanup-deadline"):
+            self.assertEqual(int(self.call(action).stdout), cutoff)
+        self.cleanup_history(completed=True, pending=True)
+        self.assertEqual(int(self.call("deadline").stdout), cutoff)
+        self.call("operation-deadline", ok=False)
+        self.draft.unlink()
+        for invalid in (None, True, cutoff + 9000, cutoff - 500):
+            self.value["phase_cutoff_unix"] = invalid
+            self.save_request()
+            self.call("deadline", ok=False)
+
     def test_cleanup_deadline_pending_does_not_rescue_expired_technical_budget(self):
         now = self.cleanup_history(elapsed=1810, pending=True)
         self.assertGreater(int(self.call("deadline").stdout), int(now.timestamp()))
